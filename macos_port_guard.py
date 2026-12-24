@@ -8,6 +8,7 @@ import argparse
 import collections
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -18,7 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 PROG = "macos-port-guard"
 
 # "Num of ports allocated 305834", kernel message quoted in github.com/bessarabov/mac2mqtt/issues/23 (macOS 27.2.1)
@@ -27,14 +28,65 @@ WARN_PERCENT = 50
 
 OK, ATTENTION, USAGE, FAILED = 0, 1, 2, 3
 
-SANDBOX = "/usr/bin/sandbox-exec"
-PROFILE = '(version 1)(allow default)(deny mach-lookup (global-name-prefix "com.apple.windowserver"))'
 NAMES = ("chrome-headless-shell", "headless_shell")  # Playwright's present name and its older one
 REAL = ".real"
+QUIET = ".quiet.dylib"
 MARK = "#!/bin/sh\n# macos-port-guard: "
 MACH_O = (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+CPUS = {b"\x07\0\0\x01": "x86_64", b"\x0c\0\0\x01": "arm64"}
+
+# Loaded into the browser and its children, this library answers "no such service" to one question and changes nothing
+# else. No sandbox is needed for that, so Chrome's own stays as it is.
+LIBRARY = """\
+#include <servers/bootstrap.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <uuid/uuid.h>
+
+extern kern_return_t bootstrap_look_up2(mach_port_t, const name_t, mach_port_t *, pid_t, uint64_t);
+extern kern_return_t bootstrap_look_up3(mach_port_t, const name_t, mach_port_t *, pid_t, const uuid_t, uint64_t);
+
+static int refused(const char *name, mach_port_t *port) {
+    if (!name || strncmp(name, "com.apple.windowserver", 22)) return 0;
+    if (port) *port = MACH_PORT_NULL;
+    return 1;
+}
+
+static kern_return_t look_up(mach_port_t from, const name_t name, mach_port_t *port) {
+    return refused(name, port) ? BOOTSTRAP_UNKNOWN_SERVICE : bootstrap_look_up(from, name, port);
+}
+
+static kern_return_t look_up2(mach_port_t from, const name_t name, mach_port_t *port, pid_t pid, uint64_t flags) {
+    return refused(name, port) ? BOOTSTRAP_UNKNOWN_SERVICE : bootstrap_look_up2(from, name, port, pid, flags);
+}
+
+static kern_return_t look_up3(mach_port_t from, const name_t name, mach_port_t *port, pid_t pid, const uuid_t instance,
+                              uint64_t flags) {
+    return refused(name, port) ? BOOTSTRAP_UNKNOWN_SERVICE
+                               : bootstrap_look_up3(from, name, port, pid, instance, flags);
+}
+
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *ours, *theirs; } swap[] = {
+    {(const void *)look_up, (const void *)bootstrap_look_up},
+    {(const void *)look_up2, (const void *)bootstrap_look_up2},
+    {(const void *)look_up3, (const void *)bootstrap_look_up3},
+};
+
+/* Asked before each start: can this browser load the library? The answer comes before the browser's own code runs. */
+__attribute__((constructor)) static void answer(void) {
+    if (getenv("MACOS_PORT_GUARD_PROBE")) _exit(86);
+}
+"""
+LOADED = 86
+
+# Where the library cannot be built or loaded, and for programs of macOS itself, which load no foreign library.
+SANDBOX = "/usr/bin/sandbox-exec"
+PROFILE = '(version 1)(allow default)(deny mach-lookup (global-name-prefix "com.apple.windowserver"))'
+
 FRONT = MARK + """this headless browser starts without access to WindowServer.
 # To take this away: macos-port-guard undo (or move @NAME@.real back to @NAME@)
+# Library: @HASH@
 self=$0
 while [ -L "$self" ]; do
     link=$(readlink "$self")
@@ -43,13 +95,26 @@ while [ -L "$self" ]; do
     *) self=$(dirname "$self")/$link ;;
     esac
 done
+case $self in
+/*) ;;
+*) self=$PWD/$self ;;
+esac
 real=$(dirname "$self")/@NAME@.real
+quiet=$(dirname "$self")/@NAME@.quiet.dylib
+if [ -r "$quiet" ]; then
+    # A library that cannot be loaded would end the browser, so ask first. The library itself answers, not the browser.
+    (MACOS_PORT_GUARD_PROBE=1 DYLD_INSERT_LIBRARIES="$quiet" "$real" --version) </dev/null >/dev/null 2>&1
+    if [ $? -eq @LOADED@ ]; then
+        export DYLD_INSERT_LIBRARIES="$quiet"
+        exec "$real" "$@"
+    fi
+fi
+# No library: sandbox-exec does the same, but only for a browser without a sandbox of its own, and not inside another.
 profile='@PROFILE@'
 for arg in "$@"; do
     case $arg in
     --) break ;;
     --no-sandbox)
-        # A sandbox cannot be put inside another one: when an agent's sandbox is already around us, start as before.
         if @SANDBOX@ -p "$profile" /usr/bin/true 2>/dev/null; then
             exec @SANDBOX@ -p "$profile" "$real" "$@"
         fi
@@ -57,7 +122,6 @@ for arg in "$@"; do
         ;;
     esac
 done
-# Without --no-sandbox the browser sets up its own sandbox, which must stay: start as before.
 exec "$real" "$@"
 """
 
@@ -65,10 +129,11 @@ CREATION = re.compile(r"Process creation: \S+ \((.*)\) connectionID: \S+ pid: \d
 CHROMIUM = re.compile(r"chrom|headless_shell|edge|brave|vivaldi|opera", re.I)
 ADVICE = (
     (re.compile(r"^(chrome-headless-shell|headless_shell)$"),
-     f"run `{PROG} guard`; starts that keep the browser's own sandbox stay as they are: reuse one browser for those"),
+     f"run `{PROG} guard`; it knows only Playwright's folder: reuse one browser from elsewhere"),
     (re.compile(r"^osascript$"),
      f"do not poll with it: send many events from one process, or try `{PROG} run -- osascript ...`"),
-    (re.compile(r"chrom|edge|brave", re.I), "reuse one running browser instead of starting one for each page"),
+    (re.compile(r"chrom|edge|brave", re.I), "reuse one running browser instead of starting one for each page; "
+     f"Playwright's MCP server can use a guarded one: --executable-path \"$({PROG} path)\""),
 )
 
 
@@ -78,13 +143,15 @@ class Problem(Exception):
         self.code = code
 
 
-def output(argv, timeout):
+def output(argv, timeout, fine=(0,)):
     """What a system program prints. Tests replace this function, so they never ask the real machine."""
+    env = {**os.environ, "LC_ALL": "C"}
+    env.pop("SDKROOT", None)  # may name an SDK that is gone; xcrun finds the present one
     try:
-        done = subprocess.run(argv, capture_output=True, timeout=timeout, env={**os.environ, "LC_ALL": "C"})
+        done = subprocess.run(argv, capture_output=True, timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Problem(f"{argv[0]} did not answer: {error}")
-    if done.returncode:
+    if done.returncode not in fine:
         said = done.stderr.decode("utf-8", "replace").strip()
         raise Problem(f"{argv[0]} ended with {done.returncode}: {said[:300]}")
     return done.stdout.decode("utf-8", "replace")
@@ -142,8 +209,14 @@ def browsers_home(given):
     return Path(path).expanduser() if path else Path.home() / "Library/Caches/ms-playwright"
 
 
+def beside(path, ending):
+    return path.with_name(path.name + ending)
+
+
 def front(name, sandbox=SANDBOX):
-    return FRONT.replace("@NAME@", name).replace("@PROFILE@", PROFILE).replace("@SANDBOX@", sandbox)
+    """The hash makes the script of another library `outdated`, so that `guard` builds the library anew."""
+    text = FRONT.replace("@HASH@", hashlib.sha256(LIBRARY.encode()).hexdigest()[:16]).replace("@LOADED@", str(LOADED))
+    return text.replace("@NAME@", name).replace("@PROFILE@", PROFILE).replace("@SANDBOX@", sandbox)
 
 
 def programs(home):
@@ -152,14 +225,17 @@ def programs(home):
 
 
 def state(path):
-    """guarded, outdated (our script of another version), open, unfinished (still downloading), or other (not ours)."""
+    """guarded, partly (without the library: only starts with --no-sandbox), outdated (our script of another version),
+    open, unfinished (still downloading), or other (not ours)."""
     with path.open("rb") as program:
         head = program.read(8192)
     if head.startswith(MARK.encode()):
-        return "guarded" if head == front(path.name).encode() else "outdated"
+        if head != front(path.name).encode():
+            return "outdated"
+        return "guarded" if beside(path, QUIET).is_file() else "partly"
     if not head.startswith(MACH_O):
         return "other"
-    real = path.with_name(path.name + REAL)
+    real = beside(path, REAL)
     if real.exists() and not real.samefile(path):
         return "other"
     return "open" if (path.parents[1] / "INSTALLATION_COMPLETE").is_file() else "unfinished"
@@ -180,16 +256,13 @@ def alone(home):
         os.close(handle)
 
 
-def put_front(path):
-    """At every moment there is a program at `path`: it gets a second name first, then the script replaces the first."""
-    real = path.with_name(path.name + REAL)
-    if not real.exists():
-        os.link(path, real)
+@contextlib.contextmanager
+def new_file(path):
+    """A file that takes its place in one step, when it is complete, or not at all."""
     handle, new = tempfile.mkstemp(prefix=f".{PROG}-", dir=path.parent)
+    os.close(handle)
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as script:
-            script.write(front(path.name))
-        os.chmod(new, stat.S_IMODE(real.stat().st_mode))
+        yield Path(new)
         os.replace(new, path)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
@@ -197,32 +270,94 @@ def put_front(path):
         raise
 
 
+def loads(real, library):
+    """Whether this browser takes the library in. No browser starts: the library answers and ends the process."""
+    env = {**os.environ, "MACOS_PORT_GUARD_PROBE": "1", "DYLD_INSERT_LIBRARIES": str(library)}
+    try:
+        return subprocess.run([str(real), "--version"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=60).returncode == LOADED
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def put_library(path):
+    real = beside(path, REAL)
+    with real.open("rb") as program:
+        cpu = CPUS.get(program.read(8)[4:])
+    try:
+        output(["/usr/bin/xcode-select", "-p"], 30)  # without the tools, xcrun would open a window that offers them
+    except Problem:
+        raise Problem("no compiler: install Apple's command line tools (`xcode-select --install`)")
+    with tempfile.TemporaryDirectory(prefix=f"{PROG}-") as folder, new_file(beside(path, QUIET)) as new:
+        source = Path(folder) / "quiet.c"
+        source.write_text(LIBRARY, encoding="utf-8")
+        output(["/usr/bin/xcrun", "--sdk", "macosx", "clang", "-Os", "-dynamiclib", "-mmacosx-version-min=11.0",
+                *[word for one in ([cpu] if cpu else CPUS.values()) for word in ("-arch", one)],
+                "-o", str(new), str(source)], 300)
+        if not loads(real, new):
+            raise Problem("this browser does not load the library")
+
+
+def missing(real):
+    return OSError(f"{real.name} is missing; `npx playwright install --force` brings the browser back")
+
+
+def put_front(path):
+    """At every moment there is a program at `path`: it gets a second name first, then the script replaces the first.
+    Gives the reason if the browser is guarded only partly."""
+    real, why = beside(path, REAL), None
+    if not real.exists():
+        if state(path) != "open":
+            raise missing(real)
+        os.link(path, real)
+    try:
+        put_library(path)
+    except Problem as problem:
+        if beside(path, QUIET).exists():  # an earlier one is in use: leave everything as it is
+            raise
+        why = str(problem)
+    if state(path) != "partly":
+        with new_file(path) as new:
+            new.write_text(front(path.name), encoding="utf-8")
+            new.chmod(stat.S_IMODE(real.stat().st_mode))
+    return why
+
+
 def take_away(path):
-    real = path.with_name(path.name + REAL)
+    real = beside(path, REAL)
     if not real.is_file():
-        raise OSError(f"{real.name} is missing; `npx playwright install --force` brings the browser back")
+        raise missing(real)
+    if output(["/usr/sbin/lsof", "-w", "-t", "--", str(real)], 60, fine=(0, 1)).strip():
+        raise OSError("it is running and would lose its next pages; run undo again when it has ended")
     os.replace(real, path)
+    with contextlib.suppress(FileNotFoundError):
+        beside(path, QUIET).unlink()
 
 
 def change(home, wanted, act):
-    changed, failed = [], []
+    changed, partly, failed = [], [], []
     if home.is_dir():
         with alone(home):
             for path in programs(home):
+                name = path.parents[1].name
                 try:
-                    if state(path) in wanted:
-                        act(path)
-                        changed.append(path.parents[1].name)
-                except OSError as error:
-                    failed.append({"browser": path.parents[1].name, "error": str(error)})
-    return changed, failed
+                    before = state(path)
+                    if before in wanted:
+                        why = act(path)
+                        if why:
+                            partly.append({"browser": name, "why": why})
+                        if state(path) != before:
+                            changed.append(name)
+                except (OSError, Problem) as error:
+                    failed.append({"browser": name, "error": str(error)})
+    return changed, partly, failed
 
 
 # ---- commands: each gives (exit code, facts, lines for people)
 
 def status(args):
     server, found = window_server(), browsers(browsers_home(args.dir))
-    todo = [one["browser"] for one in found if one["state"] in ("open", "outdated")]
+    todo = [one["browser"] for one in found if one["state"] in ("open", "partly", "outdated")]
     hints = []
     if todo:
         hints.append(f"run `{PROG} guard`")
@@ -248,19 +383,33 @@ def who(args):
 def changer(verb, wanted, act):
     def command(args):
         home = browsers_home(args.dir)
-        changed, failed = change(home, wanted, act)
+        changed, partly, failed = change(home, wanted, act)
         found = browsers(home)
-        lines = [f"{verb}: {name}" for name in changed] or ["nothing to do"]
+        lines = [f"{verb}: {name}" for name in changed] or ["nothing changed" if partly or failed else "nothing to do"]
+        lines += [f"only partly: {one['browser']}: {one['why']}" for one in partly]
         lines += [f"failed: {one['browser']}: {one['error']}" for one in failed]
         lines += [f"left alone: {one['browser']} ({one['state']})" for one in found
                   if one["state"] in ("unfinished", "other")]
         hint = "see `failed`" if failed else None
-        return (FAILED if failed else OK), {"changed": changed, "failed": failed, "browsers": found, "hint": hint}, lines
+        if partly and not failed:
+            hint = f"starts that keep Chrome's own sandbox still register: see `partly`, then run `{PROG} guard` again"
+        return (FAILED if failed else ATTENTION if partly else OK), {
+            "changed": changed, "partly": partly, "failed": failed, "browsers": found, "hint": hint}, lines
     return command
 
 
-guard = changer("guarded", ("open", "outdated"), put_front)
-undo = changer("restored", ("guarded", "outdated"), take_away)
+guard = changer("guarded", ("open", "partly", "outdated"), put_front)
+undo = changer("restored", ("guarded", "partly", "outdated"), take_away)
+
+
+def guarded_path(args):
+    """For other programs that take the path of a browser, such as Playwright's MCP server."""
+    ready = [one["path"] for one in browsers(browsers_home(args.dir)) if one["state"] == "guarded"]
+    if not ready:
+        raise Problem(f"no guarded browser: run `npx playwright install chromium-headless-shell` if there is none, "
+                      f"then `{PROG} guard`", ATTENTION)
+    newest = max(ready, key=lambda one: [int(number) for number in re.findall(r"\d+", Path(one).parents[1].name)])
+    return OK, {"path": newest, "hint": None}, [newest]
 
 
 def run(command):
@@ -272,10 +421,12 @@ def run(command):
         raise Problem(f"command not found: {command[0]}", 127)
     why = None
     name = os.path.basename(program)
+    if name in NAMES and state(Path(program).resolve()) == "guarded":
+        os.execv(program, command)
     if CHROMIUM.search(name) and name not in NAMES:
         why = "a full browser crashes without WindowServer; use a headless shell, or reuse one running browser"
     elif name in NAMES and "--no-sandbox" not in command:
-        why = "this browser sets up its own sandbox, which must stay"
+        why = f"this browser sets up its own sandbox, which must stay; `{PROG} guard` covers it"
     elif subprocess.run([SANDBOX, "-p", PROFILE, "/usr/bin/true"], capture_output=True).returncode:
         why = "a sandbox is already around this process"
     if why:
@@ -313,6 +464,8 @@ def parser():
     commands.add_parser("guard", parents=[common, place],
                         help="start Playwright's headless browsers without WindowServer").set_defaults(act=guard)
     commands.add_parser("undo", parents=[common, place], help="take back what guard did").set_defaults(act=undo)
+    commands.add_parser("path", parents=[common, place],
+                        help="where the newest guarded browser is, for other programs").set_defaults(act=guarded_path)
     commands.add_parser("run", help="run -- COMMAND: one command without WindowServer", add_help=False)
     return top
 

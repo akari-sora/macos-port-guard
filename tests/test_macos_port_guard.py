@@ -1,8 +1,10 @@
-"""No test asks the real machine: system programs are replaced, browsers are small scripts in a temporary folder."""
+"""No test starts a browser or measures the real machine: system programs are replaced, browsers are small stand-ins in a
+temporary folder. Only `Library` calls the real compiler, where there is one."""
 import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,7 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import macos_port_guard as tool  # noqa: E402
 
-PROGRAM = b"\xcf\xfa\xed\xfe program"
+PROGRAM = b"\xcf\xfa\xed\xfe\x0c\0\0\x01 program"
 LOG = """Timestamp               Ty Process[PID:TID]
 2026-01-01 10:00:00.000 Df WindowServer[1:2] [x] 1[CreateApplication]: Process creation: 0x0-0x1 (osascript) connectionID: 1A pid: 11 in session 0x101
 2026-01-01 10:00:01.000 Df WindowServer[1:2] [x] 1[CreateApplication]: Process creation: 0x0-0x2 (chrome-headless-shell) connectionID: 1B pid: 12 in session 0x101
@@ -22,10 +24,15 @@ LOG = """Timestamp               Ty Process[PID:TID]
 """
 
 
-def machine(ports=1000, etime="01-00:00:00", log=LOG):
-    def answer(argv, timeout):
-        return {"pgrep": "616\n", "ps": f"   {etime}\n", "log": log,
-                "top": f"Processes: 5 total\n\nPID  #PORTS\n616  {ports}\n"}[os.path.basename(argv[0])]
+def machine(ports=1000, etime="01-00:00:00", log=LOG, compiler=True, running=""):
+    def answer(argv, timeout, fine=(0,)):
+        name = os.path.basename(argv[0])
+        if name == "xcode-select" and not compiler:
+            raise tool.Problem("no tools")
+        if name == "xcrun":
+            Path(argv[argv.index("-o") + 1]).write_text(" ".join(argv))
+        return {"pgrep": "616\n", "ps": f"   {etime}\n", "log": log, "xcode-select": "", "xcrun": "", "lsof": running,
+                "top": f"Processes: 5 total\n\nPID  #PORTS\n616  {ports}\n"}[name]
     return mock.patch.object(tool, "output", answer)
 
 
@@ -35,7 +42,8 @@ class Case(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name).resolve() / "a b"
         self.home.mkdir()
-        for patch in (mock.patch.object(sys, "platform", "darwin"),
+        for patch in (mock.patch.object(sys, "platform", "darwin"), machine(),
+                      mock.patch.object(tool, "loads", return_value=True),
                       mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(self.home)})):
             patch.start()
             self.addCleanup(patch.stop)
@@ -65,6 +73,7 @@ class Guard(Case):
         self.assertEqual(self.call("guard")[1]["changed"], [])
         self.assertTrue(path.read_bytes().startswith(b"#!/bin/sh") and os.access(path, os.X_OK))
         self.assertIn("/headless_shell.real", older.read_text())
+        self.assertIn("-arch arm64 -o", path.with_name(path.name + ".quiet.dylib").read_text())
         self.assertEqual(self.call("undo")[1]["changed"], said["changed"])
         self.assertEqual((path.read_bytes(), path.stat().st_ino), (PROGRAM, inode))
         self.assertEqual([one.name for one in path.parent.iterdir()], [path.name])
@@ -94,13 +103,53 @@ class Guard(Case):
         self.assertEqual(path.read_text(), tool.front(path.name))
         self.assertEqual(path.with_name(path.name + ".real").read_bytes(), PROGRAM)
 
-    def test_undo_without_the_program_changes_nothing_and_says_so(self):
+    def test_without_a_library_it_is_guarded_partly_until_there_is_one(self):
+        path = self.browser()
+        for reason in (machine(compiler=False), mock.patch.object(tool, "loads", return_value=False)):
+            with reason:
+                for _ in range(2):
+                    code, said = self.call("guard")
+                    self.assertEqual((code, said["browsers"][0]["state"], len(said["partly"])), (1, "partly", 1))
+                self.assertEqual(self.call("status")[0], 1)
+                self.assertEqual(self.call("path")[0], 1)
+                self.assertEqual(sorted(one.name for one in path.parent.iterdir()), [path.name, path.name + ".real"])
+        code, said = self.call("guard")
+        self.assertEqual((code, len(said["changed"]), said["browsers"][0]["state"]), (0, 1, "guarded"))
+
+    def test_a_library_in_use_stays_when_a_new_one_cannot_be_built(self):
+        path = self.browser()
+        self.call("guard")
+        path.write_text(tool.MARK + "older\n")
+        with machine(compiler=False):
+            code, said = self.call("guard")
+        self.assertEqual((code, said["browsers"][0]["state"]), (3, "outdated"))
+        self.assertTrue(path.with_name(path.name + ".quiet.dylib").exists())
+
+    def test_undo_leaves_a_running_browser_alone(self):
+        self.browser()
+        self.call("guard")
+        with machine(running="123\n"):
+            code, said = self.call("undo")
+        self.assertEqual((code, len(said["failed"]), said["browsers"][0]["state"]), (3, 1, "guarded"))
+
+    def test_path_gives_the_newest_guarded_browser(self):
+        self.assertEqual(self.call("path")[0], 1)
+        self.browser(999)
+        newest = self.browser(1000)
+        self.assertEqual(self.call("path")[0], 1)
+        self.call("guard")
+        code, said = self.call("path")
+        self.assertEqual((code, said["path"]), (0, str(newest)))
+
+    def test_without_the_program_nothing_is_changed_and_it_says_so(self):
         path = self.browser()
         self.call("guard")
         path.with_name(path.name + ".real").unlink()
-        code, said = self.call("undo")
-        self.assertEqual((code, said["ok"], len(said["failed"])), (3, False, 1))
-        self.assertTrue(path.exists())
+        path.write_text(tool.MARK + "older\n")
+        for command in ("guard", "undo"):
+            code, said = self.call(command)
+            self.assertEqual((code, said["ok"], len(said["failed"])), (3, False, 1))
+            self.assertEqual(path.read_text(), tool.MARK + "older\n")
 
     def test_folder_that_is_missing_or_kept_in_projects(self):
         self.assertEqual(self.call("guard", "--dir", str(self.home / "no"))[0], 2)
@@ -113,15 +162,19 @@ class Guard(Case):
 class Script(Case):
     """The script itself, with a stand-in for sandbox-exec that says it was used."""
 
-    def start(self, *args, nested=False, through=None):
+    def start(self, *args, nested=False, through=None, library=None):
         path = self.browser()
         fake = self.home / "sandbox"
         fake.write_text("#!/bin/sh\n" + ("exit 71\n" if nested else 'shift 2\n[ "$1" = /usr/bin/true ] || echo GUARDED\nexec "$@"\n'))
         fake.chmod(0o755)
         real = path.with_name(path.name + ".real")
-        real.write_text('#!/bin/sh\nprintf "%s|" "$@"\nexit 7\n')
+        # The stand-in answers for the library: `library` says whether it can be loaded.
+        real.write_text(f'#!/bin/sh\n[ -z "$MACOS_PORT_GUARD_PROBE" ] || exit {86 if library else 134}\n'
+                        'printf "%s|" "$@"\nexit 7\n')
         real.chmod(0o755)
         path.write_text(tool.front(path.name, "'" + str(fake) + "'"))
+        if library is not None:
+            path.with_name(path.name + ".quiet.dylib").touch()
         if through:
             (self.home / through).symlink_to(os.path.relpath(path, self.home))
             path = self.home / through
@@ -131,6 +184,12 @@ class Script(Case):
 
     def test_guarded_when_the_browser_has_no_sandbox(self):
         self.assertEqual(self.start("--no-sandbox", "a  page"), "GUARDED\n--no-sandbox|a  page|")
+
+    def test_with_the_library_no_sandbox_is_put_around_it(self):
+        self.assertEqual(self.start("--no-sandbox", library=True), "--no-sandbox|")
+
+    def test_a_library_that_cannot_be_loaded_is_not_used(self):
+        self.assertEqual(self.start("--no-sandbox", library=False), "GUARDED\n--no-sandbox|")
 
     def test_the_browser_s_own_sandbox_is_kept(self):
         self.assertEqual(self.start("--headless", "x --no-sandbox y"), "--headless|x --no-sandbox y|")
@@ -143,6 +202,45 @@ class Script(Case):
 
     def test_through_a_link(self):
         self.assertEqual(self.start("--no-sandbox", through="link"), "GUARDED\n--no-sandbox|")
+
+
+LOOKS = """
+#include <servers/bootstrap.h>
+#include <stdio.h>
+#include <string.h>
+extern kern_return_t bootstrap_look_up2(mach_port_t, const name_t, mach_port_t *, pid_t, uint64_t);
+int main(int count, char **words) {
+    mach_port_t port;
+    printf("%d %d %d", bootstrap_look_up2(bootstrap_port, "com.apple.windowserver.active", &port, 0, 0) == 1102,
+           bootstrap_look_up(bootstrap_port, "com.apple.windowserver.active", &port) == 1102,
+           bootstrap_look_up(bootstrap_port, "com.apple.cfprefsd.agent", &port) == 0);
+    for (int i = 1; i < count; i++) printf("|%s", words[i]);
+}
+"""
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("xcode-select")
+                     and not subprocess.run(["xcode-select", "-p"], capture_output=True).returncode, "no compiler")
+class Library(Case):
+    """The real library in a small program that looks up services. A look-up alone registers nothing."""
+
+    def test_only_the_look_up_of_windowserver_is_refused(self):
+        mock.patch.stopall()
+        path = self.browser()
+        source = self.home / "looks.c"
+        source.write_text(LOOKS)
+        subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-o", str(path), str(source)], check=True,
+                       env={name: value for name, value in os.environ.items() if name != "SDKROOT"})
+        self.assertNotIn("1", subprocess.run([str(path)], capture_output=True, text=True).stdout[:3])
+        with mock.patch.dict(os.environ, {"SDKROOT": "/none"}):
+            self.assertEqual(self.call("guard", "--dir", str(self.home))[0], 0)
+        for command in ([str(path), "a  b"], [f"./{path.name}", "a  b"]):
+            done = subprocess.run(command, capture_output=True, text=True, cwd=path.parent)
+            self.assertEqual((done.stdout, done.stderr), ("1 1 1|a  b", ""))
+        path.with_name(path.name + ".quiet.dylib").write_bytes(b"broken")
+        self.assertIn("|a  b", subprocess.run([str(path), "a  b"], capture_output=True, text=True).stdout)
+        self.assertEqual(self.call("undo", "--dir", str(self.home))[0], 0)
+        self.assertEqual([one.name for one in path.parent.iterdir()], [path.name])
 
 
 class Measure(Case):
@@ -181,6 +279,7 @@ class Measure(Case):
 class Run(Case):
     def start(self, *command, nested=False):
         with mock.patch.object(tool.os, "execv") as become, contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(tool, "state", return_value="open"), \
                 mock.patch.object(tool.subprocess, "run", return_value=mock.Mock(returncode=71 if nested else 0)), \
                 mock.patch.object(tool.shutil, "which", lambda name: "/bin/" + name if name != "none" else None):
             become.side_effect = SystemExit
@@ -195,6 +294,14 @@ class Run(Case):
         self.assertEqual(self.start("chrome-headless-shell"), "/bin/chrome-headless-shell")
         self.assertEqual(self.start("Google Chrome", "--headless", "--no-sandbox"), "/bin/Google Chrome")
         self.assertEqual(self.start("osascript", nested=True), "/bin/osascript")
+
+    def test_a_guarded_browser_starts_as_it_is(self):
+        path = self.browser()
+        self.call("guard")
+        with mock.patch.object(tool.shutil, "which", return_value=str(path)), \
+                mock.patch.object(tool.os, "execv", side_effect=SystemExit) as become:
+            self.assertRaises(SystemExit, tool.main, ["run", "--", "chrome-headless-shell"])
+        self.assertEqual(become.call_args[0], (str(path), ["chrome-headless-shell"]))
 
     def test_wrong_use(self):
         self.assertEqual((self.start(), self.start("none")), (2, 127))

@@ -12,14 +12,18 @@ Mac 突然把你登出，所有 app 都不見了？如果這台 Mac 上跑著 AI
 
 ## 實測
 
-macOS 27.3、Playwright 1.66.1，一台同時跑好幾個 coding agent 的 Mac：
+macOS 27.3、Playwright 1.66.1（headless shell 161），一台同時跑好幾個 coding agent 的 Mac：
 
 | | 向 WindowServer 登記 | WindowServer 的 port 數 |
 | --- | --- | --- |
 | 原樣啟動無頭瀏覽器 60 次 | 60 | 73,524 → 73,602（+78） |
-| `guard` 之後啟動 60 次 | **0** | 73,533 → 73,520（−13） |
+| 原樣啟動 5 次，開著 Chrome 自身的沙箱 | 5 | |
+| `guard` 之後啟動 60 次，開著 Chrome 自身的沙箱 | **0** | 74,070 → 74,070 |
+| Playwright MCP server 用處理過的瀏覽器跑 2 次 | **0** | |
 
-兩邊的截圖每個位元組都相同，PDF 除了日期也相同。測試時還有其他程式在跑，所以 port 數有些雜訊。
+不論有沒有 `guard`，截圖每個位元組都相同，PDF 除了日期也相同，WebGL 畫面（軟體繪圖和 GPU）也相同；上傳、下載都正常。測試時還有其他程式在跑，所以 port 數有些雜訊。
+
+**Chrome 自身的沙箱一直開著。** 我們直接問 macOS（`sandbox_check`）瀏覽器的每個程序能做什麼：關於檔案、程式、網路和系統服務的 18 個問題，對象是主程序、GPU、網路、音訊和網頁程序。有沒有 `guard`，答案都相同；加上 `--no-sandbox` 答案就不同，可見這些問題確實分得出差別。
 
 這台 Mac 4 天就用掉 73,000 個 port；某一小時的 592 次登記裡，有 437 次是 `chrome-headless-shell`。
 
@@ -42,6 +46,7 @@ macos-port-guard status                 # 用了多少 port、照平均速度還
 macos-port-guard who --minutes 60       # 哪些程式登記過，各該怎麼辦
 macos-port-guard guard                  # 處理 Playwright 的無頭瀏覽器
 macos-port-guard undo                   # 還原
+macos-port-guard path                   # 最新一個已處理的瀏覽器在哪裡
 macos-port-guard run -- osascript -e 'output volume of (get volume settings)'
 ```
 
@@ -54,9 +59,26 @@ chromium_headless_shell-1260: open
 next: run `macos-port-guard guard`
 ```
 
-Playwright 每個版本都會帶來新的瀏覽器，所以 `npx playwright install` 之後要再執行一次 `guard`。移除這個工具之前，先執行 `undo`。
+Playwright 每個版本都會帶來新的瀏覽器，所以 `npx playwright install` 之後要再執行一次 `guard`。從 0.1.0 升級後，也要再執行一次 `guard`。移除這個工具之前，先執行 `undo`；瀏覽器還在執行時，`undo` 不會動它。
 
-`guard` 會在 `~/Library/Caches/ms-playwright`（或 `PLAYWRIGHT_BROWSERS_PATH`、`--dir` 指定的資料夾）裡的 `chrome-headless-shell` 前面放一個小 shell script。瀏覽器本身不變，改名為 `chrome-headless-shell.real` 留在旁邊。這個 script 用 macOS 的 `sandbox-exec` 只擋一件事：查找 `com.apple.windowserver*`。它不會終止任何執行中的程式。
+### Playwright 的 MCP server
+
+只加 `--headless` 時，它開的是完整的 Google Chrome，無法處理。請給它一個處理過的瀏覽器：
+
+```sh
+claude mcp add playwright -- npx @playwright/mcp@latest --headless --isolated --executable-path "$(macos-port-guard path)"
+```
+
+路徑裡有瀏覽器的版本，所以 Playwright 換新版瀏覽器後要重新設定。
+
+### `guard` 做了什麼
+
+它在 `~/Library/Caches/ms-playwright`（或 `PLAYWRIGHT_BROWSERS_PATH`、`--dir` 指定的資料夾）裡動作。`chrome-headless-shell` 本身不變，改名為 `chrome-headless-shell.real`，旁邊多兩個檔案：
+
+- 一個小型函式庫，用 `macos_port_guard.py` 裡的 C 原始碼在你的 Mac 上編譯。它在瀏覽器裡只擋一件事：查找 `com.apple.windowserver*`；
+- 一個 shell script，用瀏覽器原本的檔名，帶著這個函式庫啟動瀏覽器。它會先確認函式庫載得進去，約需 10 毫秒。
+
+編譯需要 Apple 的 command line tools（`xcode-select --install`）。沒有的話，瀏覽器只算 `partly`（部分處理）：script 改用 macOS 的 `sandbox-exec`，但兩層沙箱不能疊加，所以只對加了 `--no-sandbox` 的啟動有效。它不會終止任何執行中的程式。
 
 ## 給 agent
 
@@ -65,7 +87,7 @@ Playwright 每個版本都會帶來新的瀏覽器，所以 `npx playwright inst
 | 結束碼 | 意思 |
 | --- | --- |
 | 0 | 沒問題 |
-| 1 | 有事要做：有瀏覽器還沒處理，或 port 已達上限的 50 %（`status --warn` 可調） |
+| 1 | 有事要做：有瀏覽器還沒處理或只處理了部分，或 port 已達上限的 50 %（`status --warn` 可調） |
 | 2 | 用法錯誤 |
 | 3 | 有東西量不到或改不了 |
 
@@ -82,14 +104,14 @@ cp -R skills/macos-port-guard ~/.agents/skills/    # Codex
 ## 它不能解決的
 
 - **洩漏本身。** 那是 macOS 的問題。已經流失的 port 要等 WindowServer 重新啟動才會回來，也就是登出再登入。
-- **保留 Chrome 自身沙箱的瀏覽器**，例如 Playwright MCP server 開的。兩層沙箱不能疊加，而這個工具絕不關掉 Chrome 的沙箱。這些瀏覽器照原樣啟動，仍會登記。
-- **在 agent 自己的沙箱裡執行的指令。** 原因相同，瀏覽器在那裡會照原樣啟動。
-- **完整的瀏覽器**，加了 `--headless` 也一樣。Google Chrome 159 連不到 WindowServer 就會當掉，所以 `run` 會照常啟動它並說明。請改用 headless shell，或重複使用同一個已開啟的瀏覽器。
+- **在 agent 自己的沙箱裡執行的瀏覽器。** 在 Codex 0.179.0 和 Claude Code（`sandbox-runtime`）的沙箱裡，不論有沒有處理過，headless shell 都無法啟動：它們禁止了 Chrome 需要的一項服務。
+- **完整的瀏覽器**，加了 `--headless` 也一樣。Google Chrome 159 連不到 WindowServer 就會當掉，也不接受外來的函式庫，所以 `run` 會照常啟動它並說明。請改用 headless shell，或重複使用同一個已開啟的瀏覽器。
 - **其他來源的瀏覽器**，例如 Puppeteer 的。`guard` 只認得 Playwright 的資料夾。
 - **所有 AppleScript。** 查詢音量直接執行 5 次登記 5 次，用 `run` 執行 10 次登記 0 次，答案相同；詢問 System Events 則會被 `run` 擋下（錯誤 −10004）。請先試你自己的。
+- **Intel Mac** 沒有測過。函式庫編譯得出來，但沒有實際執行。
 - **Mac 變慢。** 流失大量 port 會不會讓 Mac 變慢，沒有測過。
 
-Apple 已把 `sandbox-exec` 標為棄用。如果哪天它消失了，瀏覽器會照原樣啟動。
+如果日後的 macOS 或瀏覽器不再接受這個函式庫，瀏覽器會照 `partly` 的方式啟動。`run` 和 `partly` 用的 `sandbox-exec` 已被 Apple 標為棄用。
 
 ## 測試
 
@@ -97,6 +119,6 @@ Apple 已把 `sandbox-exec` 標為棄用。如果哪天它消失了，瀏覽器�
 python3 -m unittest discover -s tests
 ```
 
-測試只用替身和暫存資料夾，不會碰你的瀏覽器。
+測試只用替身和暫存資料夾，不會碰你的瀏覽器。其中一個測試會編譯真正的函式庫，沒有編譯器時會略過。
 
 MIT 授權，見 [LICENSE](LICENSE)。

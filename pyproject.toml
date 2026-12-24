@@ -1,6 +1,6 @@
 [project]
 name = "macos-port-guard"
-version = "0.1.0"
+version = "0.2.0"
 description = "Keep AI agents from using up the Mach ports of macOS's WindowServer, which ends the login session."
 readme = "README.md"
 license = { text = "MIT" }
