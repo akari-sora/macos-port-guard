@@ -29,6 +29,8 @@ macOS 27.3、Playwright 1.66.1（headless shell 161），一台同時跑好幾�
 
 上限來自一則[核心訊息](https://github.com/bessarabov/mac2mqtt/issues/23)（「Num of ports allocated 305834」）。其他回報涵蓋 macOS 26.7.3 到 27.2.1：[hex](https://github.com/anomalyco/hex/issues/1565)、[claude-continuity](https://github.com/pqant/claude-continuity/issues/115)、[logic-pro-mcp](https://github.com/MongLong0214/logic-pro-mcp/issues/1683)、[fleetwatch](https://github.com/daniel-pittman/fleetwatch/issues/153)。
 
+其他處理同一個問題的專案：[vitruvian](https://github.com/VitruvianSoftware/vitruvian-core/pull/6257) 和 [nix-clan-homelab](https://github.com/deepwatrcreatur/nix-clan-homelab/pull/270) 監看數量並提醒；[agentproto](https://github.com/agentproto/ts/pull/3660) 發現在碰不到 WindowServer 的沙箱裡，完整的 Chrome 會中止，headless shell 可以運作。
+
 ## 安裝
 
 只有一個 Python 檔，需要 Python 3.9 以上；沒有相依套件，不需要管理員權限，沒有遙測，也不在背景執行。

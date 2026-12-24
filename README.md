@@ -29,6 +29,8 @@ On that Mac, 73,000 ports had gone in 4 days, and 437 of the 592 registrations i
 
 The limit comes from a [kernel message](https://github.com/bessarabov/mac2mqtt/issues/23) ("Num of ports allocated 305834"). More reports, from macOS 26.7.3 to 27.2.1: [hex](https://github.com/anomalyco/hex/issues/1565), [claude-continuity](https://github.com/pqant/claude-continuity/issues/115), [logic-pro-mcp](https://github.com/MongLong0214/logic-pro-mcp/issues/1683), [fleetwatch](https://github.com/daniel-pittman/fleetwatch/issues/153).
 
+Others on the same problem: [vitruvian](https://github.com/VitruvianSoftware/vitruvian-core/pull/6257) and [nix-clan-homelab](https://github.com/deepwatrcreatur/nix-clan-homelab/pull/270) watch the count and warn; [agentproto](https://github.com/agentproto/ts/pull/3660) found that in a sandbox without WindowServer the full Chrome aborts while the headless shell can work.
+
 ## Install
 
 One Python file, Python 3.9 or newer, no dependencies, no administrator rights, no telemetry, nothing in the background.
