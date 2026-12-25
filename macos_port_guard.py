@@ -477,8 +477,13 @@ def run(command):
             why = f"this browser sets up its own sandbox, which must stay; `{PROG} guard` covers it"
     elif CHROMIUM.search(name):
         why = "a full browser crashes without WindowServer; use a headless shell, or reuse one running browser"
-    if not why and subprocess.run([SANDBOX, "-p", PROFILE, "/usr/bin/true"], capture_output=True).returncode:
-        why = "a sandbox is already around this process"
+    if not why:
+        try:
+            probe = subprocess.run([SANDBOX, "-p", PROFILE, "/usr/bin/true"], capture_output=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            raise Problem("sandbox-exec did not answer within 10 seconds; the command was not started")
+        if probe.returncode:
+            why = "a sandbox is already around this process"
     if why:
         print(f"{PROG}: started as usual, not guarded: {why}", file=sys.stderr, flush=True)
         os.execv(program, command)

@@ -440,6 +440,15 @@ class Run(Case):
         self.assertEqual(self.start("chrome-headless-shell", "--", "--no-sandbox"), "/bin/chrome-headless-shell")
         self.assertEqual(self.start("chrome-headless-shell", "--no-sandbox", "--", "page"), tool.SANDBOX)
 
+    def test_run_bounds_the_sandbox_probe_without_starting_the_command_on_timeout(self):
+        err = io.StringIO()
+        with mock.patch.object(tool.subprocess, "run", side_effect=subprocess.TimeoutExpired(tool.SANDBOX, 10)) as probe, \
+                mock.patch.object(tool.os, "execv") as become, contextlib.redirect_stderr(err):
+            self.assertEqual(tool.main(["run", "--", "/usr/bin/true"]), 3)
+        self.assertGreater(probe.call_args.kwargs["timeout"], 0)
+        self.assertIn("sandbox-exec", err.getvalue())
+        become.assert_not_called()
+
     def test_wrong_use(self):
         self.assertEqual((self.start(), self.start("none")), (2, 127))
 
