@@ -63,6 +63,8 @@ next: run `macos-port-guard guard`
 
 Playwright 每個版本都會帶來新的瀏覽器，所以 `npx playwright install` 之後要再執行一次 `guard`。從 0.1.0 升級後，也要再執行一次 `guard`。移除這個工具之前，先執行 `undo`；瀏覽器還在執行時，`undo` 不會動它。
 
+如果 `status` 顯示 `interrupted`，瀏覽器原檔還在原位。執行 `guard` 可以完成安裝，執行 `undo` 則會清除中斷時留下的檔案。如果顯示 `broken`，請查看該瀏覽器的錯誤訊息。原檔遺失或損毀時，先用 `npx playwright install --force` 重新安裝，再執行 `guard`。`path` 會略過損壞的版本，回傳最新一個已處理的瀏覽器的絕對路徑。
+
 ### Playwright 的 MCP server
 
 只加 `--headless` 時，它開的是完整的 Google Chrome，無法處理。請給它一個處理過的瀏覽器：
@@ -93,7 +95,7 @@ claude mcp add playwright -- npx @playwright/mcp@latest --headless --isolated --
 | 2 | 用法錯誤 |
 | 3 | 有東西量不到或改不了 |
 
-`run` 的結束碼就是它所執行指令的結束碼。
+`run` 的結束碼就是它所執行指令的結束碼。如果啟動前的沙箱檢查超過 10 秒，`run` 會以結束碼 3 結束，指令不會啟動。
 
 另附一個 skill，教 agent 避免洩漏的習慣。Claude Code 和 Codex 的裝法：
 

@@ -34,4 +34,5 @@ Reply in the language of the user's message. The command is `macos-port-guard`; 
 - Never add `--no-sandbox` to a browser to make the guard work. A `guarded` browser needs no such switch; Chrome's own sandbox stays on.
 - `undo` leaves a running browser alone and says so. Do not end it yourself: ask the user, or try again later.
 - Browser states `other` (someone else's script) and `unfinished` (still downloading) are left alone. Do not change those files by hand.
+- For `interrupted`, the original browser is still in place. Finish with `guard` or roll back with `undo` according to the user's request. For `broken`, report that browser's error. Do not substitute or remove the original by hand.
 - Do not tell the user that lost ports make the Mac slow; that is not proven.

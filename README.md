@@ -63,6 +63,8 @@ next: run `macos-port-guard guard`
 
 Playwright brings a new browser with each version, so run `guard` again after `npx playwright install`. Coming from 0.1.0, run `guard` once more too. Run `undo` before you uninstall this tool; it leaves a browser alone while it is running.
 
+If `status` says `interrupted`, the original browser is still in place. Run `guard` to finish or `undo` to remove the leftover files. If it says `broken`, read the error for that browser. When the original is missing or damaged, reinstall it with `npx playwright install --force` before running `guard` again. `path` skips broken copies and returns the absolute path of the newest guarded one.
+
 ### Playwright's MCP server
 
 With `--headless` alone it opens the full Google Chrome, which cannot be guarded. Give it a guarded browser:
@@ -93,7 +95,7 @@ Every command except `run` takes `--json` and prints one object with `ok`, `erro
 | 2 | wrong usage |
 | 3 | could not measure or change something |
 
-`run` ends with the exit code of its command.
+`run` ends with the exit code of its command. If the preliminary sandbox check takes longer than 10 seconds, `run` exits with code 3 without starting the command.
 
 A skill teaches the habits that avoid the leak. For Claude Code and Codex:
 
