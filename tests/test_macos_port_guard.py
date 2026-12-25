@@ -357,6 +357,23 @@ class Measure(Case):
         self.assertEqual([(one["name"], one["count"]) for one in said["programs"]],
                          [("chrome-headless-shell", 2), ("osascript", 1), ("An App (beta)", 1)])
 
+    def test_who_only_removes_the_guard_suffix_from_browser_names(self):
+        with machine(log=LOG.replace("An App (beta)", "osascript.real")):
+            code, said = self.call("who")
+        self.assertEqual(code, 0)
+        self.assertEqual({row["name"]: row["count"] for row in said["programs"]},
+                         {"chrome-headless-shell": 2, "osascript": 1, "osascript.real": 1})
+
+    def test_who_distinguishes_an_empty_log_from_unreadable_registrations(self):
+        header = LOG.splitlines()[0] + "\n"
+        with machine(log=header):
+            self.assertEqual(self.call("who")[1]["total"], 0)
+        for prefix in (header, LOG):
+            with self.subTest(prefix=prefix), machine(log=prefix + "WindowServer: Process creation: <private>\n"):
+                code, said = self.call("who")
+                self.assertEqual(code, 3)
+                self.assertIn("Process creation", said["error"])
+
     def test_a_log_that_cannot_be_read_is_not_zero_registrations(self):
         with machine(log=""):
             code, said = self.call("who")

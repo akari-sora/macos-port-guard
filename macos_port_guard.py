@@ -196,8 +196,15 @@ def registrations(minutes):
     if not text.startswith("Timestamp"):  # an empty answer is not the same as "nobody registered"
         raise Problem("the system log gave no table; can this account read it?")
     names = collections.Counter()
-    for name in CREATION.findall(text):
-        names[name[:-len(REAL)] if name.endswith(REAL) else name] += 1
+    for line in text.splitlines():
+        if "Process creation:" not in line:
+            continue
+        match = CREATION.search(line)
+        if not match:
+            raise Problem("could not read a Process creation entry; the system log may be redacted or have changed")
+        name = match.group(1)
+        original = name.removesuffix(REAL)
+        names[original if original in NAMES else name] += 1
     return names
 
 
