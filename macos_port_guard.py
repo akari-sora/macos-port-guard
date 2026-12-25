@@ -224,12 +224,22 @@ def programs(home):
             if path.is_file() and not path.is_symlink()]
 
 
+def check_original(real):
+    """Only a browser we could have guarded can be put back by undo."""
+    if real.is_file() and not real.is_symlink() and os.access(real, os.X_OK):
+        with real.open("rb") as program:
+            if program.read(4) in MACH_O:
+                return
+    raise OSError(f"{real.name} is missing or damaged; `npx playwright install --force` brings the browser back")
+
+
 def state(path):
     """guarded, partly (without the library: only starts with --no-sandbox), outdated (our script of another version),
     open, unfinished (still downloading), or other (not ours)."""
     with path.open("rb") as program:
         head = program.read(8192)
     if head.startswith(MARK.encode()):
+        check_original(beside(path, REAL))
         if head != front(path.name).encode():
             return "outdated"
         return "guarded" if beside(path, QUIET).is_file() else "partly"
@@ -242,7 +252,15 @@ def state(path):
 
 
 def browsers(home):
-    return [{"browser": path.parents[1].name, "path": str(path), "state": state(path)} for path in programs(home)]
+    found = []
+    for path in programs(home):
+        one = {"browser": path.parents[1].name, "path": str(path)}
+        try:
+            one["state"] = state(path)
+        except OSError as error:
+            one.update(state="broken", error=str(error))
+        found.append(one)
+    return found
 
 
 @contextlib.contextmanager
@@ -298,17 +316,13 @@ def put_library(path):
             raise Problem("this browser does not load the library")
 
 
-def missing(real):
-    return OSError(f"{real.name} is missing; `npx playwright install --force` brings the browser back")
-
-
 def put_front(path):
     """At every moment there is a program at `path`: it gets a second name first, then the script replaces the first.
     Gives the reason if the browser is guarded only partly."""
     real, why = beside(path, REAL), None
     if not real.exists():
         if state(path) != "open":
-            raise missing(real)
+            raise OSError(f"{path.name} changed during guard")
         os.link(path, real)
     try:
         put_library(path)
@@ -325,8 +339,7 @@ def put_front(path):
 
 def take_away(path):
     real = beside(path, REAL)
-    if not real.is_file():
-        raise missing(real)
+    check_original(real)
     if output(["/usr/sbin/lsof", "-w", "-t", "--", str(real)], 60, fine=(0, 1)).strip():
         raise OSError("it is running and would lose its next pages; run undo again when it has ended")
     os.replace(real, path)
@@ -368,7 +381,11 @@ def status(args):
     if server["days_left"] is not None:
         lines.append(f"on average {server['ports_per_day']:,} a day; at that rate {server['days_left']} days are left")
     lines += [f"{one['browser']}: {one['state']}" for one in found] or ["no headless browser of Playwright found"]
-    return (ATTENTION if hints else OK), {**server, "browsers": found, "hint": "; ".join(hints) or None}, lines
+    errors = [f"{one['browser']}: {one['error']}" for one in found if "error" in one]
+    facts = {**server, "browsers": found, "hint": "; ".join(hints) or None}
+    if errors:
+        return FAILED, {**facts, "error": "; ".join(errors)}, lines + errors
+    return (ATTENTION if hints else OK), facts, lines
 
 
 def who(args):
@@ -404,8 +421,12 @@ undo = changer("restored", ("guarded", "partly", "outdated"), take_away)
 
 def guarded_path(args):
     """For other programs that take the path of a browser, such as Playwright's MCP server."""
-    ready = [one["path"] for one in browsers(browsers_home(args.dir)) if one["state"] == "guarded"]
+    found = browsers(browsers_home(args.dir))
+    ready = [one["path"] for one in found if one["state"] == "guarded"]
     if not ready:
+        for one in found:
+            if "error" in one:
+                raise Problem(f"{one['browser']}: {one['error']}")
         raise Problem(f"no guarded browser: run `npx playwright install chromium-headless-shell` if there is none, "
                       f"then `{PROG} guard`", ATTENTION)
     newest = max(ready, key=lambda one: [int(number) for number in re.findall(r"\d+", Path(one).parents[1].name)])

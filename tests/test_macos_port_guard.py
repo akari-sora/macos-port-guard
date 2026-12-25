@@ -151,6 +151,32 @@ class Guard(Case):
             self.assertEqual((code, said["ok"], len(said["failed"])), (3, False, 1))
             self.assertEqual(path.read_text(), tool.MARK + "older\n")
 
+    def test_missing_original_is_not_a_working_browser(self):
+        older, newest = self.browser(1), self.browser(2)
+        self.call("guard")
+        tool.beside(newest, tool.REAL).unlink()
+        self.assertEqual(self.call("path")[1]["path"], str(older))
+        for command in ("status", "guard", "undo"):
+            code, said = self.call(command)
+            self.assertEqual(code, 3)
+            self.assertIn("install --force", said["error"] or said["failed"][0]["error"])
+            self.assertNotEqual(said["browsers"][-1]["state"], "guarded")
+        self.assertEqual(older.read_bytes(), PROGRAM)
+        self.assertEqual(newest.read_text(), tool.front(newest.name))
+        code, said = self.call("path")
+        self.assertEqual(code, 3)
+        self.assertIn("install --force", said["error"])
+
+    def test_undo_never_restores_a_damaged_original_over_the_launcher(self):
+        path = self.browser()
+        self.call("guard")
+        real = tool.beside(path, tool.REAL)
+        real.write_bytes(b"")
+        for command in ("undo", "guard"):
+            self.assertEqual(self.call(command)[0], 3)
+            self.assertEqual(path.read_text(), tool.front(path.name))
+            self.assertEqual(real.read_bytes(), b"")
+
     def test_folder_that_is_missing_or_kept_in_projects(self):
         self.assertEqual(self.call("guard", "--dir", str(self.home / "no"))[0], 2)
         with mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": "0"}):
