@@ -163,6 +163,8 @@ def output(argv, timeout, fine=(0,)):
 
 def seconds(etime):
     """`ps` writes elapsed time as [[days-]hours:]minutes:seconds."""
+    if not re.fullmatch(r"(?:(?:\d+-)?\d+:)?\d+:[0-5]\d", etime.strip()):
+        raise Problem("ps did not show a valid elapsed time for WindowServer")
     days, _, clock = etime.strip().rpartition("-")
     total = 0
     for part in clock.split(":"):
@@ -171,7 +173,10 @@ def seconds(etime):
 
 
 def window_server():
-    pid = output(["/usr/bin/pgrep", "-x", "WindowServer"], 10).split()[0]
+    pids = output(["/usr/bin/pgrep", "-x", "WindowServer"], 10, fine=(0, 1)).split()
+    if not pids or not pids[0].isdecimal():
+        raise Problem("pgrep did not find a WindowServer process")
+    pid = pids[0]
     table = output(["/usr/bin/top", "-l", "1", "-pid", pid, "-stats", "pid,ports"], 30)
     row = re.search(rf"^{pid}\s+(\d+)", table, re.M)
     if not row:
@@ -382,7 +387,7 @@ def status(args):
     hints = []
     if todo:
         hints.append(f"run `{PROG} guard`")
-    if server["percent"] >= args.warn:
+    if 100 * server["ports"] / LIMIT >= args.warn:
         hints.append("lost ports come back only when the user logs out and in: tell the user, do not do it for them")
     lines = [f"WindowServer: {server['ports']:,} of about {LIMIT:,} ports ({server['percent']} %), "
              f"up {server['uptime_hours']} h"]

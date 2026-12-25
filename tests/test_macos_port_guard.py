@@ -324,6 +324,22 @@ class Measure(Case):
         with machine(etime="05:00"):
             self.assertIsNone(self.call("status")[1]["days_left"])
 
+    def test_status_handles_missing_or_malformed_system_output(self):
+        for replies, source in (([""], "pgrep"), (["616\n", "616  1000\n", ""], "ps"),
+                                (["616\n", "616  1000\n", "??:??"], "ps")):
+            with self.subTest(source=source, replies=replies), mock.patch.object(tool, "output", side_effect=replies):
+                code, said = self.call("status")
+                self.assertEqual((code, said["ok"]), (3, False))
+                self.assertIn(source, said["error"])
+
+    def test_status_compares_the_actual_share_before_rounding_for_display(self):
+        with machine(ports=tool.LIMIT // 2 - 1):
+            self.assertEqual(self.call("status")[0], 0)
+        with machine(ports=tool.LIMIT // 2):
+            self.assertEqual(self.call("status")[0], 1)
+        with machine(ports=tool.LIMIT // 2 + 100):
+            self.assertEqual(self.call("status", "--warn", "50.02")[0], 1)
+
     def test_who_counts_by_name(self):
         with machine():
             code, said = self.call("who")
