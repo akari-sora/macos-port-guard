@@ -195,7 +195,7 @@ def registrations(minutes):
                    'process == "WindowServer" AND eventMessage CONTAINS "Process creation"'], 300)
     if not text.startswith("Timestamp"):  # an empty answer is not the same as "nobody registered"
         raise Problem("the system log gave no table; can this account read it?")
-    names = collections.Counter()
+    names: collections.Counter[str] = collections.Counter()
     for line in text.splitlines():
         if "Process creation:" not in line:
             continue
