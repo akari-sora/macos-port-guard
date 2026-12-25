@@ -238,13 +238,17 @@ def programs(home):
             if path.is_file() and not path.is_symlink()]
 
 
-def check_original(real):
-    """Only a browser we could have guarded can be put back by undo."""
+def check_original(real, head=None):
+    """Reject missing files and short headers without launching a browser."""
     if real.is_file() and not real.is_symlink() and os.access(real, os.X_OK):
-        with real.open("rb") as program:
-            if program.read(4) in MACH_O:
-                return
-    raise OSError(f"{real.name} is missing or damaged; `npx playwright install --force` brings the browser back")
+        if head is None:
+            with real.open("rb") as program:
+                head = program.read(32)
+        # Even a single mach_header_64 needs 32 bytes. Universal binaries also contain a slice table.
+        if len(head) >= 32 and head.startswith(MACH_O):
+            return
+    raise OSError(f"{real.name} is missing, damaged or not executable; "
+                  "`npx playwright install --force` brings the browser back")
 
 
 def state(path):
@@ -254,7 +258,7 @@ def state(path):
         head = program.read(8192)
     if head.startswith(MARK.encode()):
         check_original(beside(path, REAL))
-        if head != front(path.name).encode():
+        if head != front(path.name).encode() or not os.access(path, os.X_OK):
             return "outdated"
         return "guarded" if beside(path, QUIET).is_file() else "partly"
     if not head.startswith(MACH_O):
@@ -264,6 +268,7 @@ def state(path):
         return "other"
     if not (path.parents[1] / "INSTALLATION_COMPLETE").is_file():
         return "unfinished"
+    check_original(path, head)
     return "interrupted" if real.exists() else "open"
 
 

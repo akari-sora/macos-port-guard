@@ -15,7 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import macos_port_guard as tool  # noqa: E402
 
-PROGRAM = b"\xcf\xfa\xed\xfe\x0c\0\0\x01 program"
+PROGRAM = b"\xcf\xfa\xed\xfe\x0c\0\0\x01" + bytes(24) + b"program"
 LOG = """Timestamp               Ty Process[PID:TID]
 2026-01-01 10:00:00.000 Df WindowServer[1:2] [x] 1[CreateApplication]: Process creation: 0x0-0x1 (osascript) connectionID: 1A pid: 11 in session 0x101
 2026-01-01 10:00:01.000 Df WindowServer[1:2] [x] 1[CreateApplication]: Process creation: 0x0-0x2 (chrome-headless-shell) connectionID: 1B pid: 12 in session 0x101
@@ -208,6 +208,32 @@ class Guard(Case):
             self.assertEqual(self.call(command)[0], 3)
             self.assertEqual(path.read_text(), tool.front(path.name))
             self.assertEqual(real.read_bytes(), b"")
+
+    def test_a_truncated_browser_header_does_not_pass_as_an_executable(self):
+        path = self.browser()
+        self.call("guard")
+        real = tool.beside(path, tool.REAL)
+        for prefix in (PROGRAM[:4], PROGRAM[:8], b"\xca\xfe\xba\xbe\0\0\0\x02"):
+            real.write_bytes(prefix)
+            for command in ("status", "path", "undo"):
+                with self.subTest(command=command, prefix=prefix):
+                    self.assertEqual(self.call(command)[0], 3)
+                    self.assertEqual(path.read_text(), tool.front(path.name))
+                    self.assertEqual(real.read_bytes(), prefix)
+                    self.assertTrue(tool.beside(path, tool.QUIET).is_file())
+
+    def test_an_unlaunchable_browser_is_never_selected_or_overwritten(self):
+        path = self.browser()
+        path.chmod(0o644)
+        self.assertEqual(self.call("guard")[0], 3)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        self.assertEqual(path.read_bytes(), PROGRAM)
+        path.chmod(0o755)
+        self.assertEqual(self.call("guard")[0], 0)
+        path.chmod(0o644)
+        self.assertNotEqual(self.call("path")[0], 0)
+        self.assertEqual(self.call("undo")[0], 0)
+        self.assertEqual(path.read_bytes(), PROGRAM)
 
     def test_folder_that_is_missing_or_kept_in_projects(self):
         self.assertEqual(self.call("guard", "--dir", str(self.home / "no"))[0], 2)
