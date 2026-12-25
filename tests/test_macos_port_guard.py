@@ -163,6 +163,16 @@ class Guard(Case):
         code, said = self.call("path")
         self.assertEqual((code, said["path"]), (0, str(newest)))
 
+    def test_saved_browser_path_works_outside_the_install_directory(self):
+        path = self.browser()
+        self.call("guard")
+        relative = os.path.relpath(self.home)
+        for args in (("--dir", relative), ()):
+            with self.subTest(args=args), mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": relative}):
+                saved = Path(self.call("path", *args)[1]["path"])
+                self.assertTrue(saved.is_absolute())
+                self.assertTrue(saved.samefile(path))
+
     def test_without_the_program_nothing_is_changed_and_it_says_so(self):
         path = self.browser()
         self.call("guard")
@@ -382,6 +392,10 @@ class Run(Case):
                 mock.patch.object(tool.os, "execv", side_effect=SystemExit) as become:
             self.assertRaises(SystemExit, tool.main, ["run", "--", "chrome-headless-shell"])
         self.assertEqual(become.call_args[0], (str(path), ["chrome-headless-shell"]))
+
+    def test_run_only_reads_browser_switches_before_the_separator(self):
+        self.assertEqual(self.start("chrome-headless-shell", "--", "--no-sandbox"), "/bin/chrome-headless-shell")
+        self.assertEqual(self.start("chrome-headless-shell", "--no-sandbox", "--", "page"), tool.SANDBOX)
 
     def test_wrong_use(self):
         self.assertEqual((self.start(), self.start("none")), (2, 127))

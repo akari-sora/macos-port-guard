@@ -208,12 +208,12 @@ def browsers_home(given):
         home = Path(given).expanduser()
         if not home.is_dir():
             raise Problem(f"no such folder: {home}", USAGE)
-        return home
+        return home.absolute()
     path = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
     if path == "0":
         raise Problem("PLAYWRIGHT_BROWSERS_PATH=0 keeps the browsers in each project: "
                       "give --dir <project>/node_modules/playwright-core/.local-browsers", USAGE)
-    return Path(path).expanduser() if path else Path.home() / "Library/Caches/ms-playwright"
+    return Path(path).expanduser().absolute() if path else Path.home() / "Library/Caches/ms-playwright"
 
 
 def beside(path, ending):
@@ -455,13 +455,17 @@ def run(command):
         raise Problem(f"command not found: {command[0]}", 127)
     why = None
     name = os.path.basename(program)
-    if name in NAMES and state(Path(program).resolve()) == "guarded":
-        os.execv(program, command)
-    if CHROMIUM.search(name) and name not in NAMES:
+    if name in NAMES:
+        if state(Path(program).resolve()) == "guarded":
+            os.execv(program, command)
+        switches = command[1:]
+        if "--" in switches:
+            switches = switches[:switches.index("--")]
+        if "--no-sandbox" not in switches:
+            why = f"this browser sets up its own sandbox, which must stay; `{PROG} guard` covers it"
+    elif CHROMIUM.search(name):
         why = "a full browser crashes without WindowServer; use a headless shell, or reuse one running browser"
-    elif name in NAMES and "--no-sandbox" not in command:
-        why = f"this browser sets up its own sandbox, which must stay; `{PROG} guard` covers it"
-    elif subprocess.run([SANDBOX, "-p", PROFILE, "/usr/bin/true"], capture_output=True).returncode:
+    if not why and subprocess.run([SANDBOX, "-p", PROFILE, "/usr/bin/true"], capture_output=True).returncode:
         why = "a sandbox is already around this process"
     if why:
         print(f"{PROG}: started as usual, not guarded: {why}", file=sys.stderr, flush=True)
