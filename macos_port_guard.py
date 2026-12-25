@@ -29,6 +29,7 @@ WARN_PERCENT = 50
 OK, ATTENTION, USAGE, FAILED = 0, 1, 2, 3
 
 NAMES = ("chrome-headless-shell", "headless_shell")  # Playwright's present name and its older one
+NEEDS_GUARD = ("open", "partly", "outdated", "interrupted")
 REAL = ".real"
 QUIET = ".quiet.dylib"
 MARK = "#!/bin/sh\n# macos-port-guard: "
@@ -235,7 +236,7 @@ def check_original(real):
 
 def state(path):
     """guarded, partly (without the library: only starts with --no-sandbox), outdated (our script of another version),
-    open, unfinished (still downloading), or other (not ours)."""
+    open, interrupted (guard made a hard link only), unfinished (still downloading), or other (not ours)."""
     with path.open("rb") as program:
         head = program.read(8192)
     if head.startswith(MARK.encode()):
@@ -246,9 +247,11 @@ def state(path):
     if not head.startswith(MACH_O):
         return "other"
     real = beside(path, REAL)
-    if real.exists() and not real.samefile(path):
+    if real.is_symlink() or (real.exists() and not real.samefile(path)):
         return "other"
-    return "open" if (path.parents[1] / "INSTALLATION_COMPLETE").is_file() else "unfinished"
+    if not (path.parents[1] / "INSTALLATION_COMPLETE").is_file():
+        return "unfinished"
+    return "interrupted" if real.exists() else "open"
 
 
 def browsers(home):
@@ -342,7 +345,11 @@ def take_away(path):
     check_original(real)
     if output(["/usr/sbin/lsof", "-w", "-t", "--", str(real)], 60, fine=(0, 1)).strip():
         raise OSError("it is running and would lose its next pages; run undo again when it has ended")
-    os.replace(real, path)
+    # A rename between two hard links to the same original would do nothing.
+    if real.samefile(path):
+        real.unlink()
+    else:
+        os.replace(real, path)
     with contextlib.suppress(FileNotFoundError):
         beside(path, QUIET).unlink()
 
@@ -370,7 +377,7 @@ def change(home, wanted, act):
 
 def status(args):
     server, found = window_server(), browsers(browsers_home(args.dir))
-    todo = [one["browser"] for one in found if one["state"] in ("open", "partly", "outdated")]
+    todo = [one["browser"] for one in found if one["state"] in NEEDS_GUARD]
     hints = []
     if todo:
         hints.append(f"run `{PROG} guard`")
@@ -415,8 +422,8 @@ def changer(verb, wanted, act):
     return command
 
 
-guard = changer("guarded", ("open", "partly", "outdated"), put_front)
-undo = changer("restored", ("guarded", "partly", "outdated"), take_away)
+guard = changer("guarded", NEEDS_GUARD, put_front)
+undo = changer("restored", ("guarded", "partly", "outdated", "interrupted"), take_away)
 
 
 def guarded_path(args):

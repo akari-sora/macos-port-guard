@@ -95,6 +95,28 @@ class Guard(Case):
         self.assertEqual(len(self.call("undo")[1]["changed"]), 1)
         self.assertEqual(path.read_bytes(), PROGRAM)
 
+    def test_undo_cleans_up_an_interrupted_guard_without_replacing_the_browser(self):
+        for version in (1, 2):
+            path = self.browser(version)
+            inode = path.stat().st_ino
+            os.link(path, tool.beside(path, tool.REAL))
+            if version == 2:
+                tool.beside(path, tool.QUIET).write_bytes(b"library")
+            code, said = self.call("undo")
+            self.assertEqual((code, said["changed"]), (0, [path.parents[1].name]))
+            self.assertEqual((path.read_bytes(), path.stat().st_ino), (PROGRAM, inode))
+            self.assertEqual(list(path.parent.iterdir()), [path])
+            self.assertEqual(self.call("undo")[1]["changed"], [])
+
+    def test_a_symlink_to_the_browser_is_not_a_backup(self):
+        path = self.browser()
+        real = tool.beside(path, tool.REAL)
+        real.symlink_to(path.name)
+        for command in ("guard", "undo"):
+            self.assertEqual(self.call(command)[1]["changed"], [])
+            self.assertEqual(path.read_bytes(), PROGRAM)
+            self.assertTrue(real.is_symlink())
+
     def test_the_script_of_another_version_is_renewed(self):
         path = self.browser()
         self.call("guard")
