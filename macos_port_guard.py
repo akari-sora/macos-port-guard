@@ -10,6 +10,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -470,20 +471,33 @@ def positive(text):
     return number
 
 
-def parser():
+def percent(text):
+    number = float(text)
+    if not math.isfinite(number):
+        raise argparse.ArgumentTypeError("must be a finite percentage")
+    return number
+
+
+class JsonParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Problem(f"{self.prog}: {message}", USAGE)
+
+
+def parser(as_json=False):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="print one JSON object")
     place = argparse.ArgumentParser(add_help=False)
     place.add_argument("--dir", help="Playwright's browser folder (default: $PLAYWRIGHT_BROWSERS_PATH, "
                                      "then ~/Library/Caches/ms-playwright)")
-    top = argparse.ArgumentParser(
+    parser_type = JsonParser if as_json else argparse.ArgumentParser
+    top = parser_type(
         prog=PROG, description="Keep AI agents from using up the ports of macOS's WindowServer.",
         epilog="exit codes: 0 fine, 1 something to do (see hint), 2 wrong usage, 3 could not measure or change; "
                "`run` ends with the exit code of its command")
     top.add_argument("--version", action="version", version=f"{PROG} {__version__}")
     commands = top.add_subparsers(dest="command", required=True, metavar="command")
     one = commands.add_parser("status", parents=[common, place], help="ports in use, and which browsers are guarded")
-    one.add_argument("--warn", type=float, default=WARN_PERCENT, metavar="PERCENT",
+    one.add_argument("--warn", type=percent, default=WARN_PERCENT, metavar="PERCENT",
                      help=f"exit 1 from this share of the limit on (default {WARN_PERCENT})")
     one.set_defaults(act=status)
     one = commands.add_parser("who", parents=[common], help="which programs registered with WindowServer lately")
@@ -510,7 +524,7 @@ def main(argv=None):
             print(f"usage: {PROG} run -- <command> [arguments]\n\nRuns one command that shows nothing on the screen "
                   "without access to WindowServer.\nIts exit code is the command's own.")
             return OK
-        args = parser().parse_args(argv)
+        args = parser(as_json).parse_args(argv)
         if sys.platform != "darwin":
             raise Problem("this tool is for macOS")
         code, facts, lines = args.act(args)

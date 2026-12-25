@@ -292,6 +292,22 @@ class Library(Case):
 
 
 class Measure(Case):
+    def test_invalid_options_still_give_one_json_error(self):
+        for args in (("who", "--minutes", "0"), ("status", "--warn", "nope"), ("guard", "--dir"),
+                     ("status", "--warn", "nan"), ("status", "--warn", "inf"), ("who", "--unknown")):
+            with self.subTest(args=args):
+                code, said = self.call(*args)
+                self.assertEqual((code, said["ok"], said["hint"]), (2, False, None))
+                self.assertIn(args[1], said["error"])
+
+    def test_plain_usage_error_keeps_argparse_help(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+            tool.main(["who", "--minutes", "0"])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("usage:", err.getvalue())
+        self.assertIn("--minutes", err.getvalue())
+
     def test_status_and_its_exit_codes(self):
         with machine():
             code, said = self.call("status")
