@@ -20,7 +20,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 PROG = "macos-port-guard"
 
 # "Num of ports allocated 305834", kernel message quoted in github.com/bessarabov/mac2mqtt/issues/23 (macOS 27.2.1)

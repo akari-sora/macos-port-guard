@@ -95,6 +95,8 @@ claude mcp add playwright -- npx @playwright/mcp@latest --headless --isolated --
 | 2 | 用法錯誤 |
 | 3 | 有東西量不到或改不了 |
 
+`status --warn` 會用四捨五入前的百分比判斷。加上 `--json` 時，用法錯誤也會以 JSON 回報。
+
 `run` 的結束碼就是它所執行指令的結束碼。如果啟動前的沙箱檢查超過 10 秒，`run` 會以結束碼 3 結束，指令不會啟動。
 
 另附一個 skill，教 agent 避免洩漏的習慣。Claude Code 和 Codex 的裝法：

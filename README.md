@@ -95,6 +95,8 @@ Every command except `run` takes `--json` and prints one object with `ok`, `erro
 | 2 | wrong usage |
 | 3 | could not measure or change something |
 
+`status --warn` uses the unrounded percentage. With `--json`, usage errors also come back as JSON.
+
 `run` ends with the exit code of its command. If the preliminary sandbox check takes longer than 10 seconds, `run` exits with code 3 without starting the command.
 
 A skill teaches the habits that avoid the leak. For Claude Code and Codex:
